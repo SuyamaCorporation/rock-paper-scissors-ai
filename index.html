@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>733. じゃんけん AI</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; }
+  .hand {
+    font-size: 5rem; line-height: 1; display: inline-block;
+    transform-origin: bottom center;
+  }
+  .shake-h { animation: shake-h 0.6s ease-in-out; }
+  @keyframes shake-h {
+    0%, 100% { transform: rotate(0); }
+    25% { transform: rotate(-20deg) translateY(-10px); }
+    50% { transform: rotate(20deg) translateY(-10px); }
+    75% { transform: rotate(-20deg) translateY(-10px); }
+  }
+  .pop { animation: pop 0.4s ease-out; }
+  @keyframes pop { 0%{ transform: scale(0.5); } 100%{ transform: scale(1); } }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<header class="border-b border-slate-700 px-6 py-4">
+  <h1 class="text-2xl font-bold text-amber-400">733. じゃんけん AI</h1>
+  <p class="text-sm text-slate-400">グー/チョキ/パー + AI 3段（弱/中/強=マルコフ）+ 統計100戦</p>
+</header>
+<div class="mx-4 mt-3 px-4 py-2 bg-rose-950 border-2 border-rose-600 rounded text-rose-100 font-bold text-sm" role="alert">
+  ⚠ 本ツールは占い/助言ではありません。娯楽用途のみ。重要決断には使わないでください。
+</div>
+<main class="px-4 py-4 max-w-4xl mx-auto">
+
+  <section class="bg-slate-800 rounded p-4 mb-4">
+    <div class="flex flex-wrap gap-4 items-center mb-3">
+      <div>
+        <label for="ai-level" class="block text-xs text-slate-400">AI 強度</label>
+        <select id="ai-level" class="bg-slate-700 rounded p-1 text-sm" aria-label="AI強度選択">
+          <option value="easy">弱（ランダム）</option>
+          <option value="medium">中（直前手の対策）</option>
+          <option value="hard" selected>強（直近5手マルコフ）</option>
+        </select>
+      </div>
+      <button id="reset-stats" class="ml-auto bg-slate-700 hover:bg-rose-700 px-3 py-1 rounded text-xs" aria-label="統計リセット">統計リセット</button>
+    </div>
+
+    <div class="grid grid-cols-2 gap-6 my-4 items-center text-center">
+      <div>
+        <div class="text-xs text-slate-400 mb-1">あなた</div>
+        <div id="player-hand" class="hand" aria-label="あなたの手">✊</div>
+      </div>
+      <div>
+        <div class="text-xs text-slate-400 mb-1">AI</div>
+        <div id="ai-hand" class="hand" aria-label="AIの手">✊</div>
+      </div>
+    </div>
+    <div id="result" class="text-center text-2xl font-bold mb-3 min-h-[2.5rem]" aria-live="polite">手を選んでください</div>
+
+    <div class="flex justify-center gap-3">
+      <button data-hand="rock" class="play-btn bg-slate-700 hover:bg-amber-700 rounded-lg p-3 text-3xl w-20" aria-label="グーを出す">✊</button>
+      <button data-hand="scissors" class="play-btn bg-slate-700 hover:bg-amber-700 rounded-lg p-3 text-3xl w-20" aria-label="チョキを出す">✌</button>
+      <button data-hand="paper" class="play-btn bg-slate-700 hover:bg-amber-700 rounded-lg p-3 text-3xl w-20" aria-label="パーを出す">✋</button>
+    </div>
+  </section>
+
+  <section class="bg-slate-800 rounded p-4 mb-4">
+    <h2 class="text-lg font-bold text-amber-300 mb-2">統計（直近100戦）</h2>
+    <div id="stats" class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm"></div>
+  </section>
+
+  <section class="bg-slate-800 rounded p-4">
+    <h2 class="text-lg font-bold text-amber-300 mb-2">履歴（直近20件）</h2>
+    <div id="history" class="text-xs space-y-1 max-h-72 overflow-y-auto"></div>
+  </section>
+</main>
+<footer class="px-6 py-3 text-xs text-slate-500 border-t border-slate-700 mt-4">
+  静的 SPA・Tailwind CDN のみ・外部送信ゼロ・localStorage 永続化
+</footer>
+
+<script>
+'use strict';
+const STORAGE_KEY = 'app733-history';
+const STREAK_KEY = 'app733-streak';
+const HANDS = ['rock', 'scissors', 'paper'];
+const EMOJI = { rock: '✊', scissors: '✌', paper: '✋' };
+const NAME = { rock: 'グー', scissors: 'チョキ', paper: 'パー' };
+const COUNTER = { rock: 'paper', scissors: 'rock', paper: 'scissors' }; // what beats X
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveHistory(arr) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr.slice(-100))); } catch (e) {}
+}
+function loadStreak() {
+  try {
+    const raw = localStorage.getItem(STREAK_KEY);
+    if (!raw) return { winMax: 0, loseMax: 0, currentWin: 0, currentLose: 0 };
+    return Object.assign({ winMax: 0, loseMax: 0, currentWin: 0, currentLose: 0 }, JSON.parse(raw));
+  } catch (e) { return { winMax: 0, loseMax: 0, currentWin: 0, currentLose: 0 }; }
+}
+function saveStreak(s) {
+  try { localStorage.setItem(STREAK_KEY, JSON.stringify(s)); } catch (e) {}
+}
+
+function decide(player, ai) {
+  if (player === ai) return 'draw';
+  if (COUNTER[ai] === player) return 'win';
+  return 'lose';
+}
+
+function aiPlay(level, history) {
+  if (level === 'easy' || history.length === 0) {
+    return HANDS[Math.floor(Math.random() * 3)];
+  }
+  if (level === 'medium') {
+    const last = history[history.length - 1].player;
+    // assume player will repeat → counter that
+    return COUNTER[last];
+  }
+  // hard: markov on last up to 5 player moves
+  const window = history.slice(-5);
+  // build frequency: after key prefix, what player chose
+  if (window.length < 2) {
+    const last = window[window.length - 1].player;
+    return COUNTER[last];
+  }
+  // simple prediction: count transitions from previous-1 to next
+  const tally = { rock: 0, scissors: 0, paper: 0 };
+  // weight recent more
+  for (let i = 0; i < window.length; i++) {
+    const p = window[i].player;
+    tally[p] += (i + 1); // recent gets higher weight
+  }
+  // also transition from last player move
+  const last = window[window.length - 1].player;
+  const transitions = { rock: 0, scissors: 0, paper: 0 };
+  for (let i = 0; i < history.length - 1; i++) {
+    if (history[i].player === last) {
+      transitions[history[i + 1].player]++;
+    }
+  }
+  // combine
+  const score = { rock: tally.rock + transitions.rock * 2, scissors: tally.scissors + transitions.scissors * 2, paper: tally.paper + transitions.paper * 2 };
+  let bestHand = 'rock', bestScore = -1;
+  for (const h of HANDS) {
+    if (score[h] > bestScore) { bestScore = score[h]; bestHand = h; }
+  }
+  // 15% noise to avoid full predictability
+  if (Math.random() < 0.15) return HANDS[Math.floor(Math.random() * 3)];
+  return COUNTER[bestHand];
+}
+
+function play(playerHand) {
+  const level = document.getElementById('ai-level').value;
+  const history = loadHistory();
+  const ai = aiPlay(level, history);
+  const playerEl = document.getElementById('player-hand');
+  const aiEl = document.getElementById('ai-hand');
+  playerEl.textContent = '✊';
+  aiEl.textContent = '✊';
+  playerEl.classList.remove('shake-h'); aiEl.classList.remove('shake-h');
+  void playerEl.offsetWidth;
+  playerEl.classList.add('shake-h');
+  aiEl.classList.add('shake-h');
+  setTimeout(() => {
+    playerEl.textContent = EMOJI[playerHand];
+    aiEl.textContent = EMOJI[ai];
+    playerEl.classList.remove('shake-h'); aiEl.classList.remove('shake-h');
+    playerEl.classList.add('pop'); aiEl.classList.add('pop');
+    setTimeout(() => { playerEl.classList.remove('pop'); aiEl.classList.remove('pop'); }, 400);
+
+    const result = decide(playerHand, ai);
+    const resEl = document.getElementById('result');
+    if (result === 'win') {
+      resEl.textContent = '勝ち！';
+      resEl.className = 'text-center text-2xl font-bold mb-3 min-h-[2.5rem] text-emerald-300';
+    } else if (result === 'lose') {
+      resEl.textContent = '負け…';
+      resEl.className = 'text-center text-2xl font-bold mb-3 min-h-[2.5rem] text-rose-300';
+    } else {
+      resEl.textContent = 'あいこ';
+      resEl.className = 'text-center text-2xl font-bold mb-3 min-h-[2.5rem] text-slate-300';
+    }
+    history.push({ player: playerHand, ai, result, level, ts: Date.now() });
+    saveHistory(history);
+
+    const streak = loadStreak();
+    if (result === 'win') {
+      streak.currentWin++;
+      streak.currentLose = 0;
+      if (streak.currentWin > streak.winMax) streak.winMax = streak.currentWin;
+    } else if (result === 'lose') {
+      streak.currentLose++;
+      streak.currentWin = 0;
+      if (streak.currentLose > streak.loseMax) streak.loseMax = streak.currentLose;
+    } else {
+      // draw: don't break streaks but also don't extend
+    }
+    saveStreak(streak);
+
+    renderStats();
+    renderHistory();
+  }, 650);
+}
+
+function renderStats() {
+  const hist = loadHistory();
+  const streak = loadStreak();
+  const total = hist.length;
+  const wins = hist.filter(h => h.result === 'win').length;
+  const losses = hist.filter(h => h.result === 'lose').length;
+  const draws = hist.filter(h => h.result === 'draw').length;
+  const rate = total ? Math.round(wins / total * 100) : 0;
+  document.getElementById('stats').innerHTML = `
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">総戦</div><div class="text-lg font-bold">${total}</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">勝率</div><div class="text-lg font-bold text-emerald-300">${rate}%</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">勝/負/分</div><div class="text-lg font-bold">${wins}/${losses}/${draws}</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">最高連勝/連敗</div><div class="text-lg font-bold text-amber-300">${streak.winMax}/${streak.loseMax}</div></div>
+    <div class="bg-slate-900 rounded p-2 col-span-2 md:col-span-4 text-xs">
+      現在: <span class="text-emerald-300">連勝 ${streak.currentWin}</span> / <span class="text-rose-300">連敗 ${streak.currentLose}</span>
+    </div>
+  `;
+}
+
+function renderHistory() {
+  const hist = loadHistory().slice().reverse().slice(0, 20);
+  if (hist.length === 0) {
+    document.getElementById('history').innerHTML = '<div class="text-slate-500 italic">まだ履歴はありません</div>';
+    return;
+  }
+  document.getElementById('history').innerHTML = hist.map(h => {
+    const c = h.result === 'win' ? 'text-emerald-300' : h.result === 'lose' ? 'text-rose-300' : 'text-slate-300';
+    const r = h.result === 'win' ? '勝' : h.result === 'lose' ? '負' : '分';
+    return `<div class="bg-slate-900 rounded p-1 px-2 flex items-center gap-2 font-mono">
+      <span>${EMOJI[h.player]}</span><span class="text-slate-500">vs</span><span>${EMOJI[h.ai]}</span>
+      <span class="${c} font-bold">${r}</span>
+      <span class="text-slate-500 text-xs">(${h.level})</span>
+    </div>`;
+  }).join('');
+}
+
+document.querySelectorAll('.play-btn').forEach(btn => {
+  btn.addEventListener('click', () => play(btn.dataset.hand));
+});
+document.getElementById('reset-stats').addEventListener('click', () => {
+  if (confirm('統計と履歴を全削除しますか？')) {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(STREAK_KEY);
+    renderStats();
+    renderHistory();
+  }
+});
+
+renderStats();
+renderHistory();
+</script>
+</body>
+</html>
